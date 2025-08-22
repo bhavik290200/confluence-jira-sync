@@ -1,0 +1,118 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Confluence to Jira Sync App</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    input, button { margin: 5px 0; padding: 8px; width: 100%; }
+    textarea { width: 100%; height: 200px; margin-top: 10px; }
+    .log { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; white-space: pre-wrap; overflow-y: auto; height: 300px; }
+  </style>
+</head>
+<body>
+  <h2>Confluence to Jira Sync App</h2>
+  <label>Email:</label><input type="text" id="email">
+  <label>Confluence API Token:</label><input type="text" id="confluenceToken">
+  <label>Jira API Token:</label><input type="text" id="jiraToken">
+  <label>Confluence Base URL:</label><input type="text" id="confluenceUrl" value="https://your-domain.atlassian.net/wiki">
+  <label>Jira Base URL:</label><input type="text" id="jiraUrl" value="https://your-domain.atlassian.net">
+  <label>Confluence Page ID:</label><input type="text" id="pageId">
+  <button onclick="sync()">Sync Comments to Jira</button>
+  <div class="log" id="logArea"></div>
+
+  <script>
+    function log(message) {
+      const logArea = document.getElementById('logArea');
+      logArea.textContent += message + '\n';
+      logArea.scrollTop = logArea.scrollHeight;
+    }
+
+    async function sync() {
+      const email = document.getElementById('email').value;
+      const confluenceToken = document.getElementById('confluenceToken').value;
+      const jiraToken = document.getElementById('jiraToken').value;
+      const confluenceUrl = document.getElementById('confluenceUrl').value;
+      const jiraUrl = document.getElementById('jiraUrl').value;
+      const pageId = document.getElementById('pageId').value;
+
+      log("Starting sync...");
+
+      try {
+        const confluenceHeaders = {
+          'Authorization': 'Basic ' + btoa(email + ':' + confluenceToken),
+          'Accept': 'application/json'
+        };
+
+        const confluenceResponse = await fetch(`${confluenceUrl}/rest/api/content/${pageId}?expand=body.storage`, {
+          method: 'GET',
+          headers: confluenceHeaders
+        });
+
+        if (!confluenceResponse.ok) {
+          const errorText = await confluenceResponse.text();
+          log(`Confluence API error: ${confluenceResponse.status} ${confluenceResponse.statusText}\n${errorText}`);
+          return;
+        }
+
+        const pageData = await confluenceResponse.json();
+        const htmlContent = pageData.body.storage.value;
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(htmlContent, 'text/html');
+        const table = doc.querySelector('table');
+
+        if (!table) {
+          log("No table found in the Confluence page.");
+          return;
+        }
+
+        const rows = table.querySelectorAll('tr');
+        for (let i = 1; i < rows.length; i++) {
+          const cells = rows[i].querySelectorAll('td');
+          if (cells.length < 2) {
+            log(`Row ${i + 1} skipped: not enough columns.`);
+            continue;
+          }
+
+          const commentText = cells[0].textContent.trim();
+          const jiraTicketId = cells[1].textContent.trim();
+
+          if (!commentText || !jiraTicketId) {
+            log(`Row ${i + 1} skipped: missing comment or ticket ID.`);
+            continue;
+          }
+
+          const jiraHeaders = {
+            'Authorization': 'Basic ' + btoa(email + ':' + jiraToken),
+            'Content-Type': 'application/json'
+          };
+
+          const commentPayload = JSON.stringify({ body: commentText });
+
+          try {
+            const jiraResponse = await fetch(`${jiraUrl}/rest/api/3/issue/${jiraTicketId}/comment`, {
+              method: 'POST',
+              headers: jiraHeaders,
+              body: commentPayload
+            });
+
+            if (!jiraResponse.ok) {
+              const jiraErrorText = await jiraResponse.text();
+              log(`Failed to post comment to ${jiraTicketId}: ${jiraResponse.status} ${jiraResponse.statusText}\n${jiraErrorText}`);
+            } else {
+              log(`Comment posted to ${jiraTicketId} successfully.`);
+            }
+          } catch (jiraError) {
+            log(`Exception while posting to Jira ticket ${jiraTicketId}: ${jiraError}`);
+          }
+        }
+
+        log("Sync completed.");
+      } catch (error) {
+        log(`Unexpected error: ${error}`);
+      }
+    }
+  </script>
+</body>
+</html>
